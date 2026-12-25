@@ -21,6 +21,7 @@ import {
 } from '../shared/editor-assist-protocol';
 import type { EditorAssistInstallResponse, EditorCheckResponse } from '../shared/messages';
 import type { SettingsView } from '../shared/settings';
+import { collectCompletionContext } from './completion-context';
 
 /** 装过一次就不再装：换题是前端路由，agent 会自己重新绑定编辑器 */
 let started = false;
@@ -90,6 +91,9 @@ async function recordHintUse(label: string): Promise<void> {
 
 const isProblemPage = (): boolean =>
   /(^|\.)pintia\.cn$/.test(location.hostname) && /\/problems\//.test(location.pathname);
+
+/** Code Completion（type/6）是唯一只截了函数片段的题型，需要拼题面裁判程序再做检查 */
+const isCompletionProblem = (): boolean => /\/problems\/type\/6(?:\/|$|\?)/.test(location.pathname);
 
 /** PTA 地址是 SPA 路由，所以能不能装要看当前路径，而不是页面加载时的那一次 */
 export function startEditorAssist(): void {
@@ -221,11 +225,15 @@ async function runCheck(token: string, text: string, language: string, fragment 
   try {
     let response: EditorCheckResponse | undefined;
     try {
+      // Code Completion（type/6）的作答区只是裁判程序的一部分：把题面里的裁判程序读出来，
+      // 让后台按占位注释组装成完整程序再检查，避免把题面提供的类型/声明报成假错误。
+      const context = fragment && isCompletionProblem() ? collectCompletionContext() : null;
       response = (await ext.runtime.sendMessage({
         type: 'editor/check',
         code: text,
         language,
         fragment,
+        ...(context ? { context } : {}),
       })) as EditorCheckResponse;
     } catch {
       return; // 后台没醒 / 重载中：这一轮不画，下一次改动会再来

@@ -61,6 +61,8 @@ export function toSettingsView(settings: Settings): SettingsView {
     hyphenate: settings.hyphenate,
     indentGuides: settings.indentGuides,
     codeHints: settings.codeHints,
+    hideUseless: settings.hideUseless,
+    copyTopic: settings.copyTopic,
     theme: settings.theme,
   };
 }

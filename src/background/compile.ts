@@ -798,6 +798,51 @@ function engineCheckResult(
   return { ok: true, note: '', diagnostics, errorCount, message: '' };
 }
 
+export interface CompletionCodeContext {
+  prefix: string;
+  suffix: string;
+}
+
+export interface AssembledCompletion {
+  source: string;
+  /** 作答区第一行在拼接源码里的行号（1 基） */
+  userStartLine: number;
+  /** 作答区最后一行在拼接源码里的行号（1 基） */
+  userEndLine: number;
+}
+
+/**
+ * 把 Code Completion 的作答区代码按题面裁判程序的占位注释拼成完整程序。
+ * 前置/后置各自保证落在完整行上，列号才不会跟着偏移。
+ */
+export function assembleCompletionCode(
+  code: string,
+  context: CompletionCodeContext,
+): AssembledCompletion | null {
+  const rawPrefix = String(context.prefix ?? '');
+  const rawSuffix = String(context.suffix ?? '');
+  if (!rawPrefix.trim() && !rawSuffix.trim()) return null;
+  const prefix = rawPrefix && !rawPrefix.endsWith('\n') ? `${rawPrefix}\n` : rawPrefix;
+  const suffix = rawSuffix && !rawSuffix.startsWith('\n') ? `\n${rawSuffix}` : rawSuffix;
+  const user = String(code ?? '').replace(/\r\n?/g, '\n');
+  const userLines = user.split('\n').length;
+  const userStartLine = (prefix.match(/\n/g) ?? []).length + 1;
+  const userEndLine = userStartLine + userLines - 1;
+  return { source: `${prefix}${code}${suffix}`, userStartLine, userEndLine };
+}
+
+/** 把完整程序里的诊断行号映射回作答区（题面裁判程序里的诊断直接丢掉） */
+function completionDiagnosticMapper(
+  assembled: AssembledCompletion,
+): (item: CodeDiagnostic) => CodeDiagnostic | null {
+  return (item) => {
+    if (item.line < assembled.userStartLine) return null;
+    // 作答区末尾少了右括号之类，clang 会把落点放在下一行（裁判程序后文）：夹回最后一行
+    const line = item.line > assembled.userEndLine ? assembled.userEndLine : item.line;
+    return { ...item, line: line - assembled.userStartLine + 1 };
+  };
+}
+
 /**
  * 给作答区代码做一次「只检查不运行」的实时检查。
  *
@@ -810,6 +855,7 @@ export async function checkCode(
   language: string,
   signal?: AbortSignal,
   fragment = false,
+  completionContext?: CompletionCodeContext | null,
 ): Promise<CodeCheckResult> {
   const source = String(code ?? '');
   const empty: CodeCheckResult = { ok: true, note: '', diagnostics: [], errorCount: 0, message: '' };
@@ -831,17 +877,25 @@ export async function checkCode(
     };
   }
 
+  // Code Completion（type/6）：把题面裁判程序拼在作答区代码前后再检查，
+  // 这样题面提供的 struct / typedef / 宏 / 函数声明都能被看到；拼出来的完整程序
+  // 就是真实编译单元，诊断不再降级成警告。
+  const assembled = (lang === 'c' || lang === 'cpp') && completionContext
+    ? assembleCompletionCode(source, completionContext)
+    : null;
+
   let raw: EngineRunResult;
   try {
-    if (lang === 'python') {
+    if (assembled) {
+      raw = await checkInEngine(assembled.source, signal, lang, false);
+    } else if (lang === 'python') {
       // 浏览器走 Pyodide（Worker 里 compile + AST，不执行）；Node 测试环境没有 Pyodide，退回 python3。
       // fragment 要带过去：代码填空片段里的未定义名字只算 warning（题面/裁判可能提供这些名字）
       raw = hasNodeRuntime()
         ? await checkPythonWithNode(source, signal, fragment)
         : await checkInEngine(source, signal, 'python', fragment);
     } else {
-      // 代码填空题的作答区只是题面裁判程序的一部分：printf/puts 这些头在裁判程序里，
-      // 独立检查时强制带上常用头，避免报一屏假「未声明」。
+      // 找不到裁判程序时的退路：强制带上常用头，避免报一屏假「未声明」。
       raw = await checkInEngine(source, signal, lang, fragment);
     }
   } catch (error) {
@@ -849,6 +903,10 @@ export async function checkCode(
     const failed = engineFailureResult(error);
     if (!failed) throw error;
     return { ...empty, ok: false, stage: failed.stage, message: failed.message };
+  }
+
+  if (assembled) {
+    return engineCheckResult(source, raw, completionDiagnosticMapper(assembled));
   }
 
   return engineCheckResult(source, raw, (item) => {

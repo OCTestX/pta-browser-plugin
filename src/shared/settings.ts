@@ -33,6 +33,10 @@ export interface Settings {
   indentGuides: boolean;
   /** 代码提示：C/C++ 自动补全 + 自动 import（默认关） */
   codeHints: boolean;
+  /** 屏蔽 PTA 题面上的无用组件（Author / Organization / Format 按钮，默认关） */
+  hideUseless: boolean;
+  /** 题目复制辅助：加 Copy Topic 按钮并支持点标题复制 Markdown（默认关） */
+  copyTopic: boolean;
   /** 页面与面板配色（off 表示保持原样） */
   theme: PtaTheme;
 }
@@ -93,6 +97,10 @@ export interface SettingsView {
   indentGuides?: boolean;
   /** 代码提示开关 */
   codeHints?: boolean;
+  /** 屏蔽无用组件开关 */
+  hideUseless?: boolean;
+  /** 题目复制辅助开关 */
+  copyTopic?: boolean;
   /** 配色主题 */
   theme?: PtaTheme;
 }
@@ -113,6 +121,9 @@ export const DEFAULT_SETTINGS: Settings = {
   hyphenate: false,
   indentGuides: false,
   codeHints: false,
+  // 页面增强默认也关着：不打开就不改 PTA 页面
+  hideUseless: false,
+  copyTopic: false,
   // 默认不改配色
   theme: 'off',
 };

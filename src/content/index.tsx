@@ -7,6 +7,7 @@ import { installPasteBridge } from './paste';
 import { startEditorAssist } from './editor-assist';
 import { startSubmissionChart } from './submission-chart';
 import { startSiteTheme } from './site-theme';
+import { startPageTweaks } from './page-tweaks';
 import { installPanelShortcuts } from './shortcuts';
 import { initState, requestLayoutReset, togglePanel } from './panelStore';
 import { ext } from '../shared/browser';
@@ -87,6 +88,8 @@ function bootPanel(): void {
   startSubmissionChart();
   // 站点配色：跟面板共用同一份主题设置
   startSiteTheme();
+  // 页面增强：屏蔽无用组件 / 题目复制辅助（按设置开关工作）
+  startPageTweaks();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mount, { once: true });

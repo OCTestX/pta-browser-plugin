@@ -122,7 +122,14 @@ export type ContentRequest =
   /** 编辑器增强：让后台把 MAIN world 的 agent 装进页面（PTA 作答区只有主世界能拿到编辑器实例） */
   | { type: 'editor/assist/install' }
   /** 编辑器增强：把作答区当前代码送进内置编译器做一次「只编译不运行」的检查 */
-  | { type: 'editor/check'; code: string; language: string; fragment?: boolean }
+  | {
+      type: 'editor/check';
+      code: string;
+      language: string;
+      fragment?: boolean;
+      /** Code Completion 题面裁判程序上下文：作答区代码拼在 prefix 与 suffix 之间检查 */
+      context?: { prefix: string; suffix: string } | null;
+    }
   | { type: 'settings/get' }
   | { type: 'settings/save'; patch: Partial<Settings> }
   /** 导出一份设置备份（一串小写十六进制，欢迎页/设置页都用） */

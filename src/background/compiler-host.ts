@@ -116,6 +116,8 @@ export interface EngineQueueOptions {
 
 let firefoxWorker: Worker | null = null;
 let offscreenReady = false;
+let offscreenCreating: Promise<void> | null = null;
+let offscreenResetting: Promise<void> | null = null;
 let listenerInstalled = false;
 
 /** Node 测试环境里这些全局都不存在，全都安全退化为「不可用」 */
@@ -342,18 +344,69 @@ function installListener(): void {
  */
 export async function ensureOffscreenDocument(): Promise<void> {
   if (offscreenReady) return;
-  try {
-    await ext.offscreen.createDocument({
+  // 并发请求（例如实时检查 + 剪贴板兜底）同时进来时只能建一次：
+  // 两次 createDocument 撞在一起时，后一次可能拿到「Page failed to load.」/「已存在」。
+  if (offscreenCreating) return offscreenCreating;
+  offscreenCreating = (async () => {
+    try {
+      if (typeof ext.offscreen.hasDocument === 'function' && await ext.offscreen.hasDocument()) {
+        // service worker 重启后本地标记丢了，文档其实还开着——直接沿用。
+        // 若它其实是旧实例/坏页，发消息失败时 sendToEngine 会关掉重建。
+        offscreenReady = true;
+        return;
+      }
+    } catch {
+      // 老版本浏览器没有 hasDocument：继续走 createDocument
+    }
+    const create = () => ext.offscreen.createDocument({
       url: 'engine/compiler-host.html',
       reasons: ['WORKERS' as chrome.offscreen.Reason, 'CLIPBOARD' as chrome.offscreen.Reason],
       justification:
         '在本地 WebAssembly 里编译并运行代码（Worker），以及读取剪贴板给 PTA 作答区做内置粘贴',
     });
-  } catch (error) {
-    // service worker 重启后本地标记丢了，文档其实还开着——继续用
-    if (!/single offscreen|already exists/i.test(String(error))) throw error;
-  }
-  offscreenReady = true;
+    try {
+      await create();
+    } catch (error) {
+      const message = String(error);
+      if (/single offscreen|already exists/i.test(message)) {
+        // service worker 重启后本地标记丢了，文档其实还开着——继续用
+      } else if (/Page failed to load|failed to load/i.test(message)) {
+        // 上一次加载残留/中断时 Chrome 会报这句：关掉旧页隔一帧再建一次
+        try {
+          if (typeof ext.offscreen.closeDocument === 'function') await ext.offscreen.closeDocument();
+        } catch {
+          // 旧页本来就不在
+        }
+        await new Promise<void>((resolve) => { setTimeout(resolve, 150); });
+        await create();
+      } else {
+        throw error;
+      }
+    }
+    offscreenReady = true;
+  })().finally(() => {
+    offscreenCreating = null;
+  });
+  return offscreenCreating;
+}
+
+/** 关掉 offscreen 文档并重建：处理旧实例残留、加载中断或页面崩溃 */
+async function recreateOffscreenDocument(): Promise<void> {
+  if (offscreenResetting) return offscreenResetting;
+  offscreenResetting = (async () => {
+    offscreenReady = false;
+    offscreenCreating = null;
+    try {
+      if (typeof ext.offscreen.closeDocument === 'function') await ext.offscreen.closeDocument();
+    } catch {
+      // 文档本来就没了
+    }
+    await new Promise<void>((resolve) => { setTimeout(resolve, 120); });
+    await ensureOffscreenDocument();
+  })().finally(() => {
+    offscreenResetting = null;
+  });
+  return offscreenResetting;
 }
 
 function getFirefoxWorker(): Worker {
@@ -366,8 +419,13 @@ function getFirefoxWorker(): Worker {
   return firefoxWorker;
 }
 
-/** Chrome 的 offscreen 页刚建好时脚本可能还没挂上监听：这条错误重发一次就好 */
-const RECEIVER_MISSING_RE = /Receiving end does not exist|Could not establish connection/i;
+/**
+ * Chrome 的 offscreen 页刚建好时脚本可能还没挂上监听，或者文档是上一次扩展实例
+ * 留下的坏页：这些错误都关闭重建一次再重发。`Page failed to load.` 是 Chrome 在
+ * offscreen 页面没真正加载起来时给 sendMessage 的错误。
+ */
+const OFFSCREEN_BROKEN_RE =
+  /Receiving end does not exist|Could not establish connection|Page failed to load|message port closed/i;
 
 async function sendToEngine(data: EngineRequest): Promise<void> {
   if (canOffscreen) {
@@ -375,9 +433,9 @@ async function sendToEngine(data: EngineRequest): Promise<void> {
     try {
       await ext.runtime.sendMessage({ type: 'engine-request', data });
     } catch (error) {
-      if (!RECEIVER_MISSING_RE.test(String(error))) throw error;
-      // 给 offscreen 页一帧时间把 onMessage 挂上再发一次；还是不行才当「不可用」上报
-      await new Promise<void>((resolve) => { setTimeout(resolve, 120); });
+      if (!OFFSCREEN_BROKEN_RE.test(String(error))) throw error;
+      // 关掉旧页重建，再发一次；还是失败才如实报「发不出去」
+      await recreateOffscreenDocument();
       await ext.runtime.sendMessage({ type: 'engine-request', data });
     }
   } else if (canWorker) {

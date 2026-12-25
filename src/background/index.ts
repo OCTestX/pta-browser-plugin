@@ -297,7 +297,13 @@ ext.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
         return;
       }
       case 'editor/check': {
-        sendResponse(await checkCode(message.code, message.language, undefined, message.fragment === true));
+        sendResponse(await checkCode(
+          message.code,
+          message.language,
+          undefined,
+          message.fragment === true,
+          message.context ?? null,
+        ));
         return;
       }
       case 'settings/get': {

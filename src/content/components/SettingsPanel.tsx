@@ -90,6 +90,27 @@ const EDITOR_SWITCHES: {
     {key: 'codeHints', label: '代码提示', hint: '输 C / C++ 名字时弹补全（含自动补 #include），常用名字排前面'},
 ];
 
+/**
+ * 页面增强开关：不动作答区本身，只改 PTA 页面上的组件 / 加复制辅助。
+ * 同样点了立刻生效，默认关。
+ */
+const PAGE_SWITCHES: {
+    key: 'hideUseless' | 'copyTopic';
+    label: string;
+    hint: string
+}[] = [
+    {
+        key: 'hideUseless',
+        label: '屏蔽无用组件',
+        hint: '隐藏题面上的 Author / Organization 信息和样例框里的 Format 按钮',
+    },
+    {
+        key: 'copyTopic',
+        label: '题目复制辅助',
+        hint: '在 Switch Layout 右侧加「Copy Topic / 复制原题」按钮，点题目标题也能复制成 Markdown',
+    },
+];
+
 /** 接口协议：现在只做 OpenAI 的两种，Claude 以后再说 */
 const PROTOCOLS: { id: ApiProtocol; label: string; hint: string }[] = [
     {id: 'chat', label: 'Chat Completions', hint: 'OpenAI 兼容的 /chat/completions（大多数中转都支持）'},
@@ -150,6 +171,11 @@ export function SettingsPanel({view, onSave, onBack}: SettingsPanelProps) {
         hyphenate: view?.hyphenate ?? DEFAULT_SETTINGS.hyphenate,
             indentGuides: view?.indentGuides ?? DEFAULT_SETTINGS.indentGuides,
         codeHints: view?.codeHints ?? DEFAULT_SETTINGS.codeHints,
+    });
+    // 页面增强开关
+    const [pageSwitches, setPageSwitches] = useState({
+        hideUseless: view?.hideUseless ?? DEFAULT_SETTINGS.hideUseless,
+        copyTopic: view?.copyTopic ?? DEFAULT_SETTINGS.copyTopic,
     });
     // 设置备份：exported 是刚导出来的那串十六进制，importText 是用户粘进来准备导入的
     const [exported, setExported] = useState('');
@@ -224,6 +250,14 @@ export function SettingsPanel({view, onSave, onBack}: SettingsPanelProps) {
             codeHints: view.codeHints === true,
         });
     }, [view?.hyphenate, view?.indentGuides, view?.codeHints]);
+
+    useEffect(() => {
+        if (!view) return;
+        setPageSwitches({
+            hideUseless: view.hideUseless === true,
+            copyTopic: view.copyTopic === true,
+        });
+    }, [view?.hideUseless, view?.copyTopic]);
 
 
     const runTest = async (methodId: string) => {
@@ -306,6 +340,7 @@ export function SettingsPanel({view, onSave, onBack}: SettingsPanelProps) {
             theme,
             protocol,
             ...editorSwitches,
+            ...pageSwitches,
         };
         if (apiKey.trim()) patch.apiKey = apiKey.trim();
         return save(patch, '已保存');
@@ -318,6 +353,15 @@ export function SettingsPanel({view, onSave, onBack}: SettingsPanelProps) {
     const toggleSwitch = (key: 'hyphenate' | 'indentGuides' | 'codeHints') => {
         const next = !editorSwitches[key];
         setEditorSwitches((current) => ({...current, [key]: next}));
+        void onSave({[key]: next})
+            .then(() => setStatus(next ? '已开启' : '已关闭'))
+            .catch(() => setStatus('保存失败，请重试'));
+    };
+
+    /** 页面开关也是点了立刻生效（跟作答区增强一致） */
+    const togglePageSwitch = (key: 'hideUseless' | 'copyTopic') => {
+        const next = !pageSwitches[key];
+        setPageSwitches((current) => ({...current, [key]: next}));
         void onSave({[key]: next})
             .then(() => setStatus(next ? '已开启' : '已关闭'))
             .catch(() => setStatus('保存失败，请重试'));
@@ -703,6 +747,29 @@ export function SettingsPanel({view, onSave, onBack}: SettingsPanelProps) {
                 <span className="field__hint">
                     {EDITOR_SWITCHES.filter((item) => editorSwitches[item.key]).map((item) => item.hint).join('；')
                         || '三个都关着：点一下立刻生效，不用再点「保存」'}
+                </span>
+            </div>
+
+            <div className="field">
+                <span className="field__label">页面增强</span>
+                <div className="switches">
+                    {PAGE_SWITCHES.map((item) => (
+                        <button
+                            key={item.key}
+                            type="button"
+                            className={`switch${pageSwitches[item.key] ? ' switch--on' : ''}`}
+                            aria-pressed={pageSwitches[item.key]}
+                            title={item.hint}
+                            onClick={() => togglePageSwitch(item.key)}
+                        >
+                            <span className="switch__dot" aria-hidden="true"/>
+                            {item.label}
+                        </button>
+                    ))}
+                </div>
+                <span className="field__hint">
+                    {PAGE_SWITCHES.filter((item) => pageSwitches[item.key]).map((item) => item.hint).join('；')
+                        || '两个都关着：不改动 PTA 页面；点一下立刻生效，不用再点「保存」'}
                 </span>
             </div>
 

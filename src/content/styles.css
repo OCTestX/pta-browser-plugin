@@ -924,9 +924,12 @@ select.field__input {
   cursor: pointer;
 }
 
-.switch:hover {
-  border-color: var(--pta-accent);
-  color: var(--pta-accent);
+/* 关着的开关 hover 只做很轻的底色提示：不能用强调色描边/染字，
+   否则鼠标扫过去看起来跟「已打开」一样，像是状态被改了 */
+.switch:not(.switch--on):hover {
+  border-color: var(--pta-border-strong);
+  background: var(--pta-surface-alt);
+  color: var(--pta-text);
 }
 
 .switch__dot {
@@ -944,6 +947,12 @@ select.field__input {
 
 .switch--on .switch__dot {
   background: #ffffff;
+}
+
+.switch--on:hover {
+  background: var(--pta-accent);
+  border-color: var(--pta-accent);
+  color: #ffffff;
 }
 
 /* ---------- 设置备份 ---------- */
