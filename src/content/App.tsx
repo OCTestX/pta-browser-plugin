@@ -8,6 +8,7 @@ import { SettingsPanel } from './components/SettingsPanel';
 import { useChat } from './hooks/useChat';
 import { usePanelLayout } from './hooks/usePanelLayout';
 import { useSettings } from './hooks/useSettings';
+import { useChoicePage } from './hooks/useChoicePage';
 import { clearPendingCommand, setPendingCommand } from './chatStore';
 import type { BatchProblemItem } from '../shared/batch';
 import { buildRedoCommand } from '../shared/batch';
@@ -38,6 +39,7 @@ export function App() {
   const [view, setView] = useState<View>('chat');
   const settings = useSettings();
   const chat = useChat(settings.hasApiKey);
+  const choicePage = useChoicePage();
   const panelRef = useRef<HTMLDivElement>(null);
   const panel = usePanelLayout(panelRef);
 
@@ -66,7 +68,12 @@ export function App() {
   const openDiffFullscreen = useCallback(
     async (diff: { left: string; right: string; leftLabel: string; rightLabel: string }) => {
       try {
-        await ext.runtime.sendMessage({ type: 'ui/open-diff', diff });
+        const response = (await ext.runtime.sendMessage({ type: 'ui/open-diff', diff })) as
+          | { ok?: boolean; message?: string }
+          | undefined;
+        if (response && response.ok === false) {
+          console.error('[PTA 助手] 打开全屏 diff 失败:', response.message || '后台没有说明原因');
+        }
       } catch (error) {
         console.error('[PTA 助手] 打开全屏 diff 失败:', error);
       }
@@ -236,6 +243,7 @@ export function App() {
             messages={chat.messages}
             onAnswer={chat.answerAsk}
             onFullscreenDiff={openDiffFullscreen}
+            choicePage={choicePage}
             onSendText={(text) => {
               void chat.send(text);
               setDraft('');
@@ -266,6 +274,7 @@ export function App() {
             streaming={chat.streaming}
             focusSignal={focusSignal}
             onReset={chat.reset}
+            choicePage={choicePage}
             onSendText={(text) => {
               setDraft('');
               void chat.send(text);

@@ -15,6 +15,8 @@ interface ComposerProps {
   focusSignal?: number;
   /** 开新会话（连按三次回车、或选中 /new） */
   onReset?: () => void;
+  /** 选择题页面：指令菜单里把 /why 的位置换成 /check */
+  choicePage?: boolean;
   /** 发送一条指定内容（斜杠指令选中后直接发出去） */
   onSendText?: (text: string) => void;
 }
@@ -31,6 +33,7 @@ export function Composer({
   focusSignal = 0,
   onReset,
   onSendText,
+  choicePage = false,
 }: ComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // 空输入框连按回车：记着已经按了几次
@@ -48,8 +51,8 @@ export function Composer({
   // 输入内容变了，指令菜单的候选与高亮项都要跟着重算
   const commandQuery = value.startsWith('/') ? value.slice(1).split(/\s/)[0] : '';
   const commands = useMemo(
-    () => (value.startsWith('/') ? filterSlashCommands(commandQuery) : []),
-    [value, commandQuery],
+    () => (value.startsWith('/') ? filterSlashCommands(commandQuery, { choicePage }) : []),
+    [value, commandQuery, choicePage],
   );
   const menuOpen = commands.length > 0 && value.startsWith('/');
   useEffect(() => {

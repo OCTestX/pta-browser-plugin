@@ -243,6 +243,12 @@ export function useChat(hasApiKey: boolean) {
           startTool(message.callId, message.name, message.args);
           return;
         case 'chat/tool-end':
+          if (message.isError) {
+            console.error('[PTA 助手] 工具执行报错', {
+              callId: message.callId,
+              result: message.result,
+            });
+          }
           endTool(message.callId, message.result, message.isError, message.diff);
           return;
         case 'chat/ask':
@@ -259,6 +265,7 @@ export function useChat(hasApiKey: boolean) {
           appendSystem(message.text);
           return;
         case 'chat/error':
+          console.error('[PTA 助手] 对话报错', message.message);
           if (assistantRef.current) {
             patchMessage(assistantRef.current, { error: true, content: message.message, streaming: false });
           } else {

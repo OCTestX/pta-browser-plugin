@@ -120,6 +120,11 @@ let offscreenCreating: Promise<void> | null = null;
 let offscreenResetting: Promise<void> | null = null;
 let listenerInstalled = false;
 
+function errorSummary(error: unknown): string {
+  if (error instanceof Error) return error.stack || error.message;
+  return String(error);
+}
+
 /** Node 测试环境里这些全局都不存在，全都安全退化为「不可用」 */
 const canOffscreen = typeof ext?.offscreen?.createDocument === 'function';
 const canWorker = typeof Worker === 'function';
@@ -296,6 +301,14 @@ export function createEngineQueue(options: EngineQueueOptions): EngineQueue {
         .catch((error: unknown) => {
           if (entry.settled) return;
           settle(id, entry);
+          console.error('[PTA 助手] 编译请求发送失败', {
+            requestId: id,
+            kind: payload.check ? 'check' : 'run',
+            language: payload.lang ?? 'c',
+            codeLength: payload.code.length,
+            error: error instanceof Error ? error.message : String(error),
+            stack: errorSummary(error),
+          });
           entry.reject(new Error(`编译请求发不出去：${error instanceof Error ? error.message : String(error)}`));
         });
       return request;
@@ -334,8 +347,21 @@ function installListener(): void {
   listenerInstalled = true;
   ext.runtime.onMessage.addListener((message: unknown) => {
     if (isEngineEnvelope(message)) getQueue().handleMessage(message.data);
+    else if (message && typeof message === 'object' && (message as { type?: unknown }).type === 'engine-host-error') {
+      console.error('[PTA 助手] offscreen 编译宿主页面报错', message);
+    }
     return undefined; // 不归我们处理的消息原样放过
   });
+}
+
+/** 问一下 offscreen 文档是否还活着（用来识别旧扩展实例残留的坏页） */
+async function pingOffscreen(): Promise<boolean> {
+  try {
+    const reply = await ext.runtime.sendMessage({ type: 'engine-ping' }) as { pong?: unknown } | undefined;
+    return reply?.pong === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -350,13 +376,23 @@ export async function ensureOffscreenDocument(): Promise<void> {
   offscreenCreating = (async () => {
     try {
       if (typeof ext.offscreen.hasDocument === 'function' && await ext.offscreen.hasDocument()) {
-        // service worker 重启后本地标记丢了，文档其实还开着——直接沿用。
-        // 若它其实是旧实例/坏页，发消息失败时 sendToEngine 会关掉重建。
-        offscreenReady = true;
-        return;
+        // service worker 重启后本地标记丢了，文档其实还开着：先 ping 一下确认它还活着，
+        // 旧扩展实例残留/页面崩掉的坏页不能复用（否则一发消息就是 Page failed to load.）。
+        if (await pingOffscreen()) {
+          offscreenReady = true;
+          return;
+        }
+        console.warn('[PTA 助手] 已存在的 offscreen 文档无响应，关闭后重建');
+        try {
+          if (typeof ext.offscreen.closeDocument === 'function') await ext.offscreen.closeDocument();
+        } catch (closeError) {
+          console.warn('[PTA 助手] 关闭无响应的 offscreen 文档失败', closeError);
+        }
+        await new Promise<void>((resolve) => { setTimeout(resolve, 120); });
       }
-    } catch {
+    } catch (error) {
       // 老版本浏览器没有 hasDocument：继续走 createDocument
+      console.warn('[PTA 助手] offscreen.hasDocument 检查失败，继续创建新文档', error);
     }
     const create = () => ext.offscreen.createDocument({
       url: 'engine/compiler-host.html',
@@ -364,23 +400,56 @@ export async function ensureOffscreenDocument(): Promise<void> {
       justification:
         '在本地 WebAssembly 里编译并运行代码（Worker），以及读取剪贴板给 PTA 作答区做内置粘贴',
     });
+    const describeFailure = async (error: unknown): Promise<Record<string, unknown>> => {
+      const url = ext.runtime.getURL('engine/compiler-host.html');
+      let resource = '未检查';
+      try {
+        const response = await fetch(url);
+        resource = `HTTP ${response.status}`;
+      } catch (fetchError) {
+        resource = `fetch 失败：${fetchError instanceof Error ? fetchError.message : String(fetchError)}`;
+      }
+      let hasDocument: unknown = '未知';
+      try {
+        if (typeof ext.offscreen.hasDocument === 'function') hasDocument = await ext.offscreen.hasDocument();
+      } catch (hasError) {
+        hasDocument = `查询失败：${hasError instanceof Error ? hasError.message : String(hasError)}`;
+      }
+      return {
+        url,
+        resource,
+        hasDocument,
+        error: error instanceof Error ? error.message : String(error),
+        stack: errorSummary(error),
+      };
+    };
     try {
       await create();
     } catch (error) {
       const message = String(error);
       if (/single offscreen|already exists/i.test(message)) {
         // service worker 重启后本地标记丢了，文档其实还开着——继续用
+        console.warn('[PTA 助手] offscreen 文档已存在，直接复用', message);
       } else if (/Page failed to load|failed to load/i.test(message)) {
         // 上一次加载残留/中断时 Chrome 会报这句：关掉旧页隔一帧再建一次
+        console.warn('[PTA 助手] offscreen 文档首次加载失败，关闭旧页后重试', await describeFailure(error));
         try {
           if (typeof ext.offscreen.closeDocument === 'function') await ext.offscreen.closeDocument();
-        } catch {
-          // 旧页本来就不在
+        } catch (closeError) {
+          console.warn('[PTA 助手] 关闭旧 offscreen 文档失败', closeError);
         }
         await new Promise<void>((resolve) => { setTimeout(resolve, 150); });
-        await create();
+        try {
+          await create();
+        } catch (retryError) {
+          const info = await describeFailure(retryError);
+          console.error('[PTA 助手] offscreen 文档重试仍然失败', info);
+          throw new Error(`offscreen 页面加载失败：${String(info.error)}（资源 ${String(info.resource)}，已有文档 ${String(info.hasDocument)}，${String(info.url)}）`);
+        }
       } else {
-        throw error;
+        const info = await describeFailure(error);
+        console.error('[PTA 助手] 创建 offscreen 文档失败', info);
+        throw new Error(`创建 offscreen 文档失败：${String(info.error)}（资源 ${String(info.resource)}，${String(info.url)}）`);
       }
     }
     offscreenReady = true;
@@ -398,11 +467,13 @@ async function recreateOffscreenDocument(): Promise<void> {
     offscreenCreating = null;
     try {
       if (typeof ext.offscreen.closeDocument === 'function') await ext.offscreen.closeDocument();
-    } catch {
+    } catch (error) {
       // 文档本来就没了
+      console.warn('[PTA 助手] 关闭旧 offscreen 文档时出错（继续重建）', error);
     }
     await new Promise<void>((resolve) => { setTimeout(resolve, 120); });
     await ensureOffscreenDocument();
+    console.info('[PTA 助手] offscreen 文档已重建');
   })().finally(() => {
     offscreenResetting = null;
   });
@@ -433,7 +504,11 @@ async function sendToEngine(data: EngineRequest): Promise<void> {
     try {
       await ext.runtime.sendMessage({ type: 'engine-request', data });
     } catch (error) {
-      if (!OFFSCREEN_BROKEN_RE.test(String(error))) throw error;
+      if (!OFFSCREEN_BROKEN_RE.test(String(error))) {
+        console.error('[PTA 助手] 向 offscreen 文档发送编译请求失败', errorSummary(error));
+        throw error;
+      }
+      console.warn('[PTA 助手] offscreen 文档无法接收消息，关闭并重建后重试', errorSummary(error));
       // 关掉旧页重建，再发一次；还是失败才如实报「发不出去」
       await recreateOffscreenDocument();
       await ext.runtime.sendMessage({ type: 'engine-request', data });

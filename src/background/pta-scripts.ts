@@ -68,7 +68,7 @@ const HELPERS = `
 
   // 选择题/判断题的题干里混着两类噪音：页面的 UI 文案，以及代码块行号槽里的数字
   const cleanChoiceStem = (text) => {
-    const NOISE = ['复制内容', '格式', '全屏', '收起', 'Toggle Sidebar', '复制', 'Copy'];
+    const NOISE = ['复制内容', '格式', '全屏', '收起', 'Toggle Sidebar', '复制', 'Copy', 'Format', 'Fullscreen', 'Collapse'];
     const raw = String(text || '').split('\\n').map((line) => line.trim());
     const kept = [];
     for (let index = 0; index < raw.length; index += 1) {
@@ -86,6 +86,17 @@ const HELPERS = `
     return kept.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
   };
 
+  // 单选按钮的选项字母：优先看 id 末尾（input-radio-option-<pid>-A / -TRUE），
+  // 对不上再看选项文字开头（A. / B、 / C)）。
+  const choiceOptionLetter = (radio) => {
+    const m = /-((?:TRUE|FALSE)|[A-Za-z])$/i.exec(String(radio.id || ''));
+    if (m) return m[1].toUpperCase();
+    const label = radio.closest('label');
+    const text = label ? textOf(label).replace(/\\s+/g, ' ').trim() : '';
+    const lm = /^([A-Za-z])(?:\\s*[.．、)）])?/.exec(text);
+    return lm ? lm[1].toUpperCase() : '';
+  };
+
   // 选择题/判断题：作答区是一堆单选框，题干与选项要按「题」分组抠出来
   const readChoiceQuestions = () => {
     const groups = new Map();
@@ -101,25 +112,59 @@ const HELPERS = `
         return {
           value: radio.value || '',
           id: radio.id || '',
+          letter: choiceOptionLetter(radio),
+          checked: !!radio.checked,
           text: (label ? textOf(label) : '').replace(/\\s+/g, ' ').trim(),
         };
       });
       // 结构：input → label → span → span(选项区) → div(本题正文) → …
       const optionsWrap = radios[0].closest('label')?.parentElement?.parentElement;
-      const body = optionsWrap ? optionsWrap.parentElement : null;
+      // 有的页面在选项区外面还套了一层纯包装 div：往上爬到同时装着题干的那层
+      let body = optionsWrap ? optionsWrap.parentElement : null;
+      for (let depth = 0; body && depth < 4; depth += 1) {
+        const hasOther = Array.from(body.children).some((child) => (
+          !child.contains(optionsWrap) && textOf(child).length > 0
+        ));
+        if (hasOther) break;
+        body = body.parentElement;
+      }
       // 题干里可能嵌着只读代码块，行号槽（1 / 2 / …）不是题面内容，读文本前先摘掉
       let stem = body ? textWithoutGutters(body) : '';
       if (optionsWrap) stem = stem.split(textOf(optionsWrap)).join(' ');
       stem = cleanChoiceStem(stem);
-      // 再上一层是题号、分数、作者这些信息
+      // 再上一层是题号、分数、作者这些信息。真实页面的 Score 在题卡根节点上，
+      // 顺着选项区往上找到带 Score/分数/得分 的那层当题卡；找不到再退回老结构。
+      let meta = body && body.parentElement ? body.parentElement.parentElement : null;
+      let cursor = optionsWrap;
+      for (let depth = 0; cursor && cursor !== document.body && depth < 8; depth += 1, cursor = cursor.parentElement) {
+        if (/(?:Score|分数|得分)\\s*[:：]?\\s*\\d/i.test(textOf(cursor))) { meta = cursor; break; }
+      }
       let title = '';
-      const meta = body && body.parentElement ? body.parentElement.parentElement : null;
-      if (meta && body) {
+      if (meta) {
+        const titleNode = Array.from(meta.querySelectorAll('button, span, div')).find((node) => (
+          node.children.length === 0 && /^\\d+-\\d+$/.test(textOf(node).replace(/\\s+/g, ' ').trim())
+        ));
+        if (titleNode) title = textOf(titleNode).replace(/\\s+/g, ' ').trim();
+      }
+      if (!title && meta && body) {
         const head = textOf(meta).split(textOf(body)).join(' ').replace(/\\s+/g, ' ').trim();
         const match = head.match(/^(\\S+)/);
         title = match ? match[1] : '';
       }
-      questions.push({ key, title, stem, options });
+      const scoreMatch = (meta ? textOf(meta) : '').match(/(?:Score|分数|得分)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)/i);
+      const score = scoreMatch ? scoreMatch[1] : '';
+      const chosen = options.filter((option) => option.checked);
+      const selectedLetters = chosen.map((option) => option.letter).filter(Boolean);
+      const selectedText = chosen.map((option) => option.text).filter(Boolean).join(' | ');
+      questions.push({
+        key,
+        title,
+        score,
+        stem,
+        options,
+        selectedLetters,
+        selectedText,
+      });
     }
     return questions;
   };
@@ -1046,12 +1091,17 @@ if (problemType.isChoice && problemType.radios > 0) {
   const questions = readChoiceQuestions();
   const out = ['题目类型：' + problemType.name + '（本页共 ' + questions.length + ' 小题）', '地址：' + location.href, ''];
   questions.forEach((question, index) => {
-    out.push('第 ' + (index + 1) + ' 题' + (question.title ? '（' + question.title + '）' : ''));
+    out.push('第 ' + (index + 1) + ' 题' + (question.title ? '（' + question.title + '）' : '')
+      + (question.score ? '（Score ' + question.score + '）' : ''));
     if (question.stem) out.push('题干：' + question.stem);
     if (question.options.length) {
       out.push('选项：');
-      question.options.forEach((option) => out.push('  ' + option.text));
+      question.options.forEach((option) => out.push('  ' + (option.checked ? '● ' : '  ') + option.text));
     }
+    const selected = question.selectedLetters.length > 0
+      ? question.selectedLetters.join(',') + (question.selectedText ? ' — ' + question.selectedText : '')
+      : '未作答';
+    out.push('用户选择：' + selected);
     out.push('');
   });
   out.push('作答方式：用 write_editor_code 把答案写进去，多个答案之间用空格分隔（第一个对第一题，第二个对第二题，以此类推）；');
@@ -1673,6 +1723,185 @@ for (let index = 0; index < keys.length; index += 1) {
   });
 }
 return { ok: problems.length === 0, filled, problems, total: keys.length };
+`;
+
+export const GRADE_CHOICE_QUESTIONS_SCRIPT = `${HELPERS}
+const raw = typeof __args === 'undefined' || !__args ? [] : __args.results;
+let results = raw;
+if (typeof results === 'string') {
+  try { results = JSON.parse(results); } catch (e) { results = []; }
+}
+if (!Array.isArray(results)) return JSON.stringify({ ok: false, message: 'results 必须是数组' });
+
+const norm = (value) => String(value == null ? '' : value).replace(/\\s+/g, ' ').trim();
+const normNumber = (value) => norm(value).replace(/^第\\s*/, '').replace(/\\s*题$/, '').trim();
+const normalizeLetters = (value, boolMode) => {
+  const s = norm(value).toUpperCase().replace(/选项|正确答案|答案|ANSWER|[:：.。]/g, ' ');
+  // 判断题：单选项是 TRUE / FALSE，模型可能写 T/F、True/False、对/错、正确/错误、A/B
+  if (boolMode) {
+    const out = [];
+    const tokens = s.split(/[\\s,，、/|]+/).filter(Boolean);
+    const mark = (text) => {
+      if (/^(TRUE|T|对|正确|√|是|A)$/.test(text) || /TRUE|正确|√/.test(text)) out.push('TRUE');
+      else if (/^(FALSE|F|错|错误|×|否|B)$/.test(text) || /FALSE|错误|×/.test(text)) out.push('FALSE');
+    };
+    for (const token of tokens) mark(token);
+    if (out.length === 0) mark(s);
+    return Array.from(new Set(out));
+  }
+  const out = [];
+  const tokens = s.split(/[\\s,，、/|]+/).filter(Boolean);
+  for (const token of tokens) {
+    if (/^[A-H]$/.test(token)) out.push(token);
+    else {
+      const m = /^([A-H])(?:[.、)）]|$)/.exec(token);
+      if (m) out.push(m[1]);
+    }
+  }
+  if (out.length === 0) {
+    const m = /[A-H]/.exec(s);
+    if (m) out.push(m[0]);
+  }
+  return Array.from(new Set(out));
+};
+const letterOfRadio = (radio) => {
+  const m = /-((?:TRUE|FALSE)|[A-Za-z])$/i.exec(String(radio.id || ''));
+  if (m) return m[1].toUpperCase();
+  const label = radio.closest('label');
+  const text = label ? norm(textOf(label)) : '';
+  const lm = /^([A-Za-z])(?:\\s*[.．、)）])?/.exec(text);
+  return lm ? lm[1].toUpperCase() : '';
+};
+
+const byNumber = new Map();
+results.forEach((item) => {
+  if (!item || typeof item !== 'object') return;
+  const numberValue = item.number != null ? item.number : (item.question != null ? item.question : (item.title != null ? item.title : item.id));
+  const number = normNumber(numberValue);
+  if (number) byNumber.set(number.toUpperCase(), item);
+});
+
+const groups = new Map();
+for (const radio of document.querySelectorAll('input[type=radio]')) {
+  const key = radio.name || radio.id;
+  if (!groups.has(key)) groups.set(key, []);
+  groups.get(key).push(radio);
+}
+
+const styleId = 'pta-choice-check-style';
+let style = document.getElementById(styleId);
+if (!style) {
+  style = document.createElement('style');
+  style.id = styleId;
+  document.head.appendChild(style);
+}
+style.textContent = [
+  '[data-pta-check-mark] { margin-left: 6px; font-size: 13px; font-weight: 600; }',
+  '[data-pta-check-mark="ok"] { color: #16a34a; }',
+  '[data-pta-check-mark="bad"] { color: #dc2626; }',
+  '[data-pta-check-card] { margin: 8px 4px 14px; padding: 10px 14px; border: 1px solid rgba(127,127,127,0.28); border-radius: 10px; background: rgba(127,127,127,0.06); color: inherit; font-size: 13px; line-height: 1.6; }',
+  '[data-pta-check-card] .pta-check-head { font-weight: 600; margin-bottom: 3px; }',
+  '[data-pta-check-card] .pta-check-exp { opacity: 0.9; white-space: pre-wrap; }',
+].join('\\n');
+
+// 重新批改前先清掉上一次的标注与卡片
+document.querySelectorAll('[data-pta-check-mark]').forEach((el) => el.remove());
+document.querySelectorAll('[data-pta-check-card]').forEach((el) => el.remove());
+document.querySelectorAll('[data-pta-check-option]').forEach((el) => {
+  el.removeAttribute('data-pta-check-option');
+  el.style.removeProperty('background-color');
+  el.style.removeProperty('box-shadow');
+});
+
+const details = [];
+const missing = [];
+for (const [key, radios] of groups) {
+  const first = radios[0];
+  const optionsWrap = first.closest('label')?.parentElement?.parentElement;
+  let card = null;
+  let cursor = optionsWrap;
+  for (let depth = 0; cursor && cursor !== document.body && depth < 8; depth += 1, cursor = cursor.parentElement) {
+    if (/(?:Score|分数|得分)\\s*[:：]?\\s*\\d/i.test(textOf(cursor))) { card = cursor; break; }
+  }
+  if (!card && optionsWrap) card = optionsWrap.parentElement?.parentElement?.parentElement || null;
+  if (!card) continue;
+
+  let number = '';
+  const titleNode = Array.from(card.querySelectorAll('button, span, div')).find((node) => (
+    node.children.length === 0 && /^\\d+-\\d+$/.test(norm(textOf(node)))
+  ));
+  if (titleNode) number = norm(textOf(titleNode));
+  if (!number) number = norm(key);
+  const result = byNumber.get(number.toUpperCase()) || byNumber.get(normNumber(key).toUpperCase()) || null;
+  if (!result) { missing.push(number); continue; }
+
+  const radioLetters = radios.map(letterOfRadio).filter(Boolean);
+  const boolMode = radioLetters.indexOf('TRUE') >= 0 || radioLetters.indexOf('FALSE') >= 0;
+  const correctLetters = normalizeLetters(result.correct != null ? result.correct : (result.answer != null ? result.answer : ''), boolMode);
+  const selectedRadios = radios.filter((radio) => radio.checked);
+  const selectedLetters = selectedRadios.map(letterOfRadio).filter(Boolean);
+  const selectedLabels = selectedRadios.map((radio) => norm(textOf(radio.closest('label') || radio))).filter(Boolean);
+  const selectedForDisplay = selectedLetters.length > 0
+    ? selectedLetters.join(',')
+    : (selectedLabels.length > 0 ? selectedLabels.join(' | ') : '未作答');
+  const isCorrect = selectedLetters.length > 0 && correctLetters.length > 0
+    && selectedLetters.length === correctLetters.length
+    && selectedLetters.every((letter) => correctLetters.indexOf(letter) >= 0);
+
+  const scoreNode = Array.from(card.querySelectorAll('span, div')).find((node) => (
+    node.children.length === 0 && /^(?:Score|分数|得分)\\s*[:：]?\\s*\\d/i.test(norm(textOf(node)))
+  ));
+  if (scoreNode) {
+    const mark = document.createElement('span');
+    mark.setAttribute('data-pta-check-mark', isCorrect ? 'ok' : 'bad');
+    mark.textContent = isCorrect ? '✅' : '❌';
+    mark.style.marginLeft = '6px';
+    scoreNode.insertAdjacentElement('afterend', mark);
+  }
+
+  for (const radio of radios) {
+    const letter = letterOfRadio(radio);
+    const label = radio.closest('label');
+    if (!label) continue;
+    if (letter && correctLetters.indexOf(letter) >= 0) {
+      label.setAttribute('data-pta-check-option', 'correct');
+      label.style.setProperty('background-color', 'rgba(34, 197, 94, 0.18)', 'important');
+      label.style.setProperty('box-shadow', 'inset 3px 0 0 rgba(34, 197, 94, 0.85)', 'important');
+    } else if (letter && selectedLetters.indexOf(letter) >= 0 && !isCorrect) {
+      label.setAttribute('data-pta-check-option', 'wrong');
+      label.style.setProperty('background-color', 'rgba(239, 68, 68, 0.16)', 'important');
+      label.style.setProperty('box-shadow', 'inset 3px 0 0 rgba(239, 68, 68, 0.85)', 'important');
+    }
+  }
+
+  const correctDisplay = correctLetters.length > 0 ? correctLetters.join(',') : norm(result.correct);
+  const explanation = norm(result.explanation != null ? result.explanation : (result.analysis != null ? result.analysis : ''));
+  details.push({ number: number, selected: selectedForDisplay, correct: correctDisplay || '—', isCorrect: isCorrect, explanation: explanation });
+
+  // 每道题的批改卡片直接放在这道题下面
+  const cardEl = document.createElement('div');
+  cardEl.setAttribute('data-pta-check-card', '1');
+  cardEl.setAttribute('data-pta-check-number', number);
+  const head = document.createElement('div');
+  head.className = 'pta-check-head';
+  head.textContent = (isCorrect ? '✅ 正确' : '❌ 错误') + ' · 第 ' + number + ' 题 · 你的选择：' + selectedForDisplay + ' · 正确答案：' + (correctDisplay || '—');
+  cardEl.appendChild(head);
+  if (explanation) {
+    const exp = document.createElement('div');
+    exp.className = 'pta-check-exp';
+    exp.textContent = '解析：' + explanation;
+    cardEl.appendChild(exp);
+  }
+  if (card.parentElement) card.insertAdjacentElement('afterend', cardEl);
+}
+
+return JSON.stringify({
+  ok: details.length > 0,
+  total: details.length,
+  correct: details.filter((item) => item.isCorrect).length,
+  missing: missing,
+  details: details,
+});
 `;
 
 /** 读作答区里的代码 */

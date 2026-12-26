@@ -25,7 +25,8 @@ export type ToolName =
   | 'next_problem'
   | 'list_problems'
   | 'open_problem'
-  | 'set_language';
+  | 'set_language'
+  | 'grade_choice_questions';
 
 export const TOOL_NAMES: ToolName[] = [
   'read_problem',
@@ -54,6 +55,7 @@ export const TOOL_NAMES: ToolName[] = [
   'list_problems',
   'open_problem',
   'set_language',
+  'grade_choice_questions',
 ];
 
 /** 一次对话最多跑几轮工具，防止模型来回刷 */
@@ -70,6 +72,7 @@ export const TOOL_RESULT_LIMITS: Partial<Record<ToolName, number>> = {
   read_problem: 12000,
   read_editor_code: 12000,
   list_problems: 8000,
+  grade_choice_questions: 12000,
 };
 
 export const SYSTEM_PROMPT = [
@@ -137,6 +140,9 @@ export const SYSTEM_PROMPT = [
   '  用户问「还有哪些题没做」「这题单是什么结构」时用它，不要用 js_inject 去猜侧栏。',
   '- open_problem：跳到指定的题目（给那道题的完整地址）。用户让你重做某几道指定的题时用它，',
   '  一道一道地跳过去做；不要用它跳去别的网站。',
+  '- grade_choice_questions：交上选择题/判断题的批改结果（用户用 /check 时用）：每题给出题号、用户选项、',
+  '  正确选项与简短解析（判断题用 T/F 或 TRUE/FALSE），插件会在页面 Score 后标 ✅/❌、',
+  '  给正确选项加绿色背景、给选错的选项加红色背景，并在每道题下方加解析卡片。',
   '',
   '工具使用规则（重要）：',
   '1. 读题面用 read_problem，读代码用 read_editor_code，改代码用 write_editor_code。',
@@ -644,6 +650,36 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       description:
         '刷新当前页面（重新载入 PTA 当前地址）。判题一直卡住不出结论、页面状态乱了、提交按钮点不动的时候，用它把页面重新载入再来一遍。',
       parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'grade_choice_questions',
+      description:
+        '把选择题/判断题页面（type/2 或 type/1）的批改结果写回页面：每题传题号、用户选项、正确选项与解析。'
+        + '插件会在每道题的 Score 后标 ✅/❌、给正确选项加绿色背景、给用户选错的选项加红色背景，'
+        + '并在每道题下方插入解析卡片；返回已批改的汇总表格。用户用 /check 时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          results: {
+            type: 'array',
+            description: '逐题批改结果（按题号顺序，覆盖本页所有小题）',
+            items: {
+              type: 'object',
+              properties: {
+                number: { type: 'string', description: '题号，例如 2-1' },
+                selected: { type: 'string', description: '用户选择的选项字母（判断题用 T/F 或 TRUE/FALSE）；未作答写空字符串' },
+                correct: { type: 'string', description: '正确选项字母，例如 A；判断题写 T 或 F（TRUE/FALSE）' },
+                explanation: { type: 'string', description: '简短中文解析：为什么正确选项对、干扰项错在哪' },
+              },
+              required: ['number', 'selected', 'correct', 'explanation'],
+            },
+          },
+        },
+        required: ['results'],
+      },
     },
   },
 ];

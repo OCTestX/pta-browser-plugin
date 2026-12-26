@@ -8,6 +8,35 @@
 
 let worker = null;
 
+function reportHostError(label, detail) {
+  console.error('[PTA 助手] ' + label, detail);
+  try {
+    void chrome.runtime
+      .sendMessage({ type: 'engine-host-error', label, detail })
+      .catch(() => undefined);
+  } catch {
+    // 扩展正在卸载时 chrome.runtime 可能不可用
+  }
+}
+
+window.addEventListener('error', (event) => {
+  reportHostError('offscreen 页面脚本报错', {
+    message: event.message || String(event.error || ''),
+    filename: event.filename || '',
+    lineno: event.lineno || 0,
+    colno: event.colno || 0,
+    stack: event.error && event.error.stack ? event.error.stack : '',
+  });
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason;
+  reportHostError('offscreen 页面未处理的 Promise 拒绝', {
+    message: reason instanceof Error ? reason.message : String(reason),
+    stack: reason instanceof Error && reason.stack ? reason.stack : '',
+  });
+});
+
 function ensureWorker() {
   if (worker) return worker;
   worker = new Worker(new URL('compile-worker.js', import.meta.url), { type: 'module' });
@@ -15,8 +44,14 @@ function ensureWorker() {
     void chrome.runtime.sendMessage({ type: 'engine-message', data: ev.data })
       .catch(() => undefined); // 后台正在重启时收不到就算了，超时机制会兜底
   };
-  worker.onerror = () => {
+  worker.onerror = (event) => {
     // Worker 整体崩掉：置空，下个请求重建；在飞的请求由后台超时兜底
+    reportHostError('编译 Worker 报错', {
+      message: event.message || '',
+      filename: event.filename || '',
+      lineno: event.lineno || 0,
+      colno: event.colno || 0,
+    });
     if (worker) worker.terminate();
     worker = null;
     ensureWorker();
@@ -48,7 +83,11 @@ function readClipboardViaExecCommand() {
   return { ok, text };
 }
 
-chrome.runtime.onMessage.addListener((message) => {
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === 'engine-ping') {
+    sendResponse({ pong: true, target: 'offscreen' });
+    return undefined;
+  }
   if (message?.type === 'engine-request') {
     ensureWorker().postMessage(message.data);
   } else if (message?.type === 'engine-restart') {

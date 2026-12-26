@@ -29,6 +29,7 @@ import {
   READ_PTA_COMPILE_RESULT_SCRIPT,
   SIMULATE_PTA_RUN_SCRIPT,
   WRITE_ANSWERS_SCRIPT,
+  GRADE_CHOICE_QUESTIONS_SCRIPT,
 } from './pta-scripts';
 import { describeTypist, runTypist } from './typist';
 import { storeExplanation } from './explain-pages';
@@ -68,6 +69,7 @@ import {
 import { buildConversation, commandForcesWrite, parseSlashCommand } from '../shared/commands';
 import { diffLines, diffStats } from '../shared/diff';
 import {
+  checkToolBlockReason,
   choiceDeniesSubmit,
   choiceDeniesWrite,
   fuckToolBlockReason,
@@ -146,6 +148,23 @@ function commandInstruction(id: string, rest: string): string {
       '只允许 read_editor_code、read_problem 和 compile_and_run_* 做本地验证。',
       '如果代码能通过样例、没有明显错误，就直接说「代码没有发现错误」，',
       '不要为了找错误去翻判题历史、侧栏状态或测试点。' + extra,
+    ].join('\n');
+  }
+  if (id === 'check') {
+    return [
+      '【本轮指令 /check】用户要你批改当前页面上的选择题或判断题。',
+      '1. 先调用 read_problem：它会列出本页所有小题的题号、Score、题干、选项和用户选择（未选择会写明「未作答」）。',
+      '   判断题的选项是 True / False，批改结果里用 T / F（或 TRUE / FALSE）表示即可。',
+      '   如果 read_problem 显示当前不是选择题/判断题，直接说明 /check 只支持选择题和判断题，不要调用 grade_choice_questions。',
+      '2. 逐题独立判断正确答案（不要只信用户选择），给出简短中文解析：为什么正确选项对、其它选项错在哪。',
+      '   未作答的题正确性按 ❌ 算，解析照常给。',
+      '3. 调用 grade_choice_questions，把每一题的批改结果交上来：',
+      '   number 是题号（如 2-1）、selected 是用户选择的选项字母（未作答写空字符串）、correct 是正确选项字母、',
+      '   explanation 是简短解析。必须覆盖 read_problem 列出的所有小题，不要漏题。',
+      '   插件会在每道题的 Score 后标 ✅/❌、给正确选项加绿色背景、给用户选错的选项加红色背景，并在每道题下方加解析卡片。',
+      '4. 最后必须回复一张 Markdown 表格，表头固定为：| 结果 | 题号 | 用户选项 | 正确选项 | 解析 |，',
+      '   每行的结果列用 ✅ 或 ❌（未作答算 ❌）；不要省略任何一题。',
+      '这一轮只批改：不要改用户的选择、不要提交、不要刷新页面，也不要用 js_inject 翻别的页面。' + extra,
     ].join('\n');
   }
   if (id === 'fuck') {
@@ -368,9 +387,11 @@ export async function runAgent(options: RunAgentOptions): Promise<void> {
       // 斜杠指令还有各自的禁手清单：/why 不许翻页面，/fuck 不许 js_inject（会把页面卡死）
       const commandBlocked = command?.id === 'why'
         ? whyToolBlockReason(toolName)
-        : fuckMode
-          ? fuckToolBlockReason(toolName)
-          : null;
+        : command?.id === 'check'
+          ? checkToolBlockReason(toolName)
+          : fuckMode
+            ? fuckToolBlockReason(toolName)
+            : null;
       const blockedReason = commandBlocked ??
         (toolName === 'write_editor_code'
           ? writeGuardReason({ askUsed: askUsedThisTurn, denied: writeDenied, lastUserText, forced })
@@ -518,6 +539,7 @@ const PTA_SCRIPTS: Record<string, string> = {
   next_problem: NEXT_PROBLEM_SCRIPT,
   list_problems: LIST_PROBLEMS_SCRIPT,
   set_language: LANGUAGE_SCRIPT,
+  grade_choice_questions: GRADE_CHOICE_QUESTIONS_SCRIPT,
 };
 
 export interface ToolContext {
@@ -981,6 +1003,69 @@ export async function runTool(
       '（代码已先写进作答区，再在 PTA 自己的环境里运行）',
       typeof args.language === 'string' && args.language.trim() ? args.language : undefined,
     );
+  }
+
+  if (name === 'grade_choice_questions') {
+    let rawResults: unknown = args.results;
+    if (typeof rawResults === 'string') {
+      try { rawResults = JSON.parse(rawResults); } catch { rawResults = undefined; }
+    }
+    if (!Array.isArray(rawResults) && typeof args.resultsJson === 'string') {
+      try { rawResults = JSON.parse(args.resultsJson); } catch { rawResults = undefined; }
+    }
+    if (!Array.isArray(rawResults) || rawResults.length === 0) {
+      return { output: '缺少 results 数组（每项含 number / selected / correct / explanation）', isError: true };
+    }
+    const items = rawResults
+      .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+      .map((item) => ({
+        number: String(item.number ?? item.question ?? item.title ?? item.id ?? '').trim(),
+        selected: String(item.selected ?? '').trim(),
+        correct: String(item.correct ?? item.answer ?? '').trim(),
+        explanation: String(item.explanation ?? item.analysis ?? '').trim(),
+      }))
+      .filter((item) => item.number.length > 0);
+    if (items.length === 0) {
+      return { output: 'results 里没有可用的批改项（每项至少要有 number 题号）', isError: true };
+    }
+    const outcome = await runPtaScript('grade_choice_questions', { results: items }, context);
+    if (outcome.isError) return outcome;
+    try {
+      const parsed = JSON.parse(outcome.output) as {
+        ok?: boolean;
+        total?: number;
+        correct?: number;
+        missing?: string[];
+        details?: Array<{ number?: string; selected?: string; correct?: string; explanation?: string; isCorrect?: boolean }>;
+      };
+      const details = Array.isArray(parsed.details) ? parsed.details : [];
+      const missing = Array.isArray(parsed.missing) ? parsed.missing : [];
+      if (details.length === 0) {
+        return {
+          output: parsed.missing && parsed.missing.length
+            ? `页面上没找到这些题号的批改结果能对应的选择题：${parsed.missing.join('、')}`
+            : '页面上没有可批改的选择题（没找到单选项或题号对不上）。先用 read_problem 确认当前页面是选择题并核对题号。',
+          isError: true,
+        };
+      }
+      const cell = (value: unknown): string => String(value ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+      const rows = details.map((item) => (
+        `| ${item.isCorrect ? '✅' : '❌'} | ${cell(item.number)} | ${cell(item.selected || '未作答')} | ${cell(item.correct)} | ${cell(item.explanation)} |`
+      ));
+      const table = ['| 结果 | 题号 | 用户选项 | 正确选项 | 解析 |', '| --- | --- | --- | --- | --- |', ...rows].join('\n');
+      const total = typeof parsed.total === 'number' ? parsed.total : details.length;
+      const correct = typeof parsed.correct === 'number' ? parsed.correct : details.filter((item) => item.isCorrect).length;
+      const missingNote = missing.length > 0 ? `\n\n还有 ${missing.length} 题没有批改结果（${missing.join('、')}），请补上后再调用一次 grade_choice_questions。` : '';
+      return {
+        output: `已批改 ${total} 题（答对 ${correct} 题，答错 ${total - correct} 题）。`
+          + '已在本页每道题的 Score 后标 ✅/❌、给正确选项加绿色背景、给用户选错的选项加红色背景，并在每道题下方加入解析卡片。'
+          + missingNote
+          + `\n\n请把下面这张表回复给用户：\n\n${table}`,
+        isError: missing.length > 0,
+      };
+    } catch {
+      return outcome;
+    }
   }
 
   // 赶题模式：切到题目列表里的下一题（脚本返回 JSON，这里说成人话）

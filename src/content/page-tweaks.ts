@@ -225,6 +225,39 @@ function findMetadataCards(statementRoot: Element | null): Element[] {
   return Array.from(out);
 }
 
+/**
+ * 考试公告卡片（PTA 用 .Card + .Card-title 包着「Announcement / 公告」）。
+ * 题面页和考试总览页都会出现，整个卡片隐藏掉。
+ */
+function findAnnouncementCards(): Element[] {
+  const out = new Set<Element>();
+  const labelRe = /^(Announcements?|公告|考试公告|通知公告|考试须知)$/i;
+  // 优先认 PTA 的 Card 组件
+  for (const title of Array.from(document.querySelectorAll('.Card-title'))) {
+    if (title.closest('#pta-assistant-host, #pta-assist-editor-layer')) continue;
+    if (!labelRe.test(normalizeProblemTitle(title.textContent))) continue;
+    const card = title.closest('.Card') ?? title.parentElement?.parentElement ?? null;
+    if (card) out.add(card);
+  }
+  if (out.size > 0) return Array.from(out);
+  // 类名改版时的退路：找写着 Announcement / 公告 的小标题，往上找到同时包着正文的那一层
+  for (const node of Array.from(document.querySelectorAll('div, span, h1, h2, h3, h4'))) {
+    if (isExcludedLayer(node)) continue;
+    if (node.children.length > 0) continue;
+    if (!labelRe.test(normalizeProblemTitle(node.textContent))) continue;
+    let cursor: Element | null = node;
+    for (let depth = 0; cursor && depth < 5; depth += 1, cursor = cursor.parentElement) {
+      if (cursor === document.body) break;
+      const text = normalizeProblemTitle(cursor.textContent);
+      if (text.length > 30 && !cursor.querySelector('input, textarea, .cm-editor')) {
+        out.add(cursor);
+        break;
+      }
+    }
+  }
+  return Array.from(out);
+}
+
 function findFormatButtons(): Element[] {
   const out: Element[] = [];
   for (const button of Array.from(document.querySelectorAll('button'))) {
@@ -238,7 +271,11 @@ function findFormatButtons(): Element[] {
 }
 
 function applyHide(statementRoot: Element | null): void {
-  const desired = new Set<Element>([...findMetadataCards(statementRoot), ...findFormatButtons()]);
+  const desired = new Set<Element>([
+    ...findMetadataCards(statementRoot),
+    ...findFormatButtons(),
+    ...findAnnouncementCards(),
+  ]);
   for (const el of Array.from(document.querySelectorAll(`[${HIDE_ATTR}]`))) {
     if (!desired.has(el)) el.removeAttribute(HIDE_ATTR);
   }

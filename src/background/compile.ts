@@ -899,8 +899,18 @@ export async function checkCode(
       raw = await checkInEngine(source, signal, lang, fragment);
     }
   } catch (error) {
-    // 超时 / 编译器忙 / 引擎不可用：带回 stage 和一句能看懂的说明，页面会把它显示在角落
+    // 超时 / 编译器忙 / 引擎不可用：带回 stage 和一句能看懂的说明，页面会把它显示在角落。
+    // 同时把完整错误打到控制台（service worker / 扩展后台），方便复制日志排查。
     const failed = engineFailureResult(error);
+    console.error('[PTA 助手] 语法检查失败', {
+      language: lang,
+      fragment,
+      hasCompletionContext: !!completionContext,
+      codeLength: source.length,
+      stage: failed?.stage ?? 'unknown',
+      message: failed?.message ?? (error instanceof Error ? error.message : String(error)),
+      stack: error instanceof Error ? error.stack || error.message : String(error),
+    });
     if (!failed) throw error;
     return { ...empty, ok: false, stage: failed.stage, message: failed.message };
   }

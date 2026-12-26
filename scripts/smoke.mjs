@@ -386,7 +386,7 @@ check('接口地址不再提示改 host_permissions', !withKey.find('.settings')
 const authorCard = withKey.find('.author');
 check('设置页顶部有作者卡片', Boolean(authorCard));
 check('作者卡片在最前面', authorCard === withKey.find('.settings').firstElementChild);
-check('头像是扩展里的 avata.jpg', authorCard.querySelector('.author__avatar').getAttribute('src').endsWith('/avata.jpg'));
+check('头像内联成 data URI（不依赖扩展资源路径）', authorCard.querySelector('.author__avatar').getAttribute('src').startsWith('data:image/jpeg;base64,'));
 check('昵称用大字显示', authorCard.querySelector('.author__name').textContent === 'OCTest');
 check('邮箱显示在昵称下面', authorCard.querySelector('.author__email').textContent === 'octestwx@qq.com');
 check('作者信息只在顶部出现一次', withKey.find('.settings').textContent.split('octestwx@qq.com').length === 2);

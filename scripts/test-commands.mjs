@@ -2,7 +2,7 @@
 // 用法：node scripts/test-commands.mjs
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-import { parseSlashCommand, filterSlashCommands, SLASH_COMMANDS, commandForcesWrite, buildConversation } from '../src/shared/commands.ts';
+import { parseSlashCommand, filterSlashCommands, commandsForPage, SLASH_COMMANDS, commandForcesWrite, buildConversation } from '../src/shared/commands.ts';
 import { writeGuardReason, submitGuardReason } from '../src/shared/guardrails.ts';
 import { READ_PROBLEM_SCRIPT, WRITE_ANSWERS_SCRIPT } from '../src/background/pta-scripts.ts';
 
@@ -22,6 +22,18 @@ check('认出 /why', parseSlashCommand('/why')?.id === 'why');
 check('认出 /what', parseSlashCommand('/what')?.id === 'what');
 check('认出 /new', parseSlashCommand('/new')?.id === 'new');
 check('认出 /fuck', parseSlashCommand('/fuck')?.id === 'fuck');
+check('认出 /check', parseSlashCommand('/check')?.id === 'check');
+{
+  const ordinary = commandsForPage(false);
+  const choice = commandsForPage(true);
+  const whyIndex = ordinary.findIndex((item) => item.id === 'why');
+  check('普通页面指令菜单不含 /check', !ordinary.some((item) => item.id === 'check'));
+  check(
+    '选择题页面把 /why 的位置换成 /check',
+    whyIndex >= 0 && choice[whyIndex]?.id === 'check' && !choice.some((item) => item.id === 'why'),
+    choice.map((item) => item.id),
+  );
+}
 check('大小写不敏感', parseSlashCommand('/RESOLVE')?.id === 'resolve');
 check('不是指令就是 null', parseSlashCommand('帮我看看这道题') === null);
 check('没收录的指令不当指令', parseSlashCommand('/nope') === null);
@@ -164,6 +176,8 @@ check('选择题页读出第一题的题干', String(readOut).includes('执行�
 check('选择题页读出第二题的题干', String(readOut).includes('局部变量'));
 check('选择题页读出选项', String(readOut).includes('A. 3,8') && String(readOut).includes('D. 7,5'));
 check('选择题页说清了怎么作答', String(readOut).includes('空格分隔'));
+check('选择题页读出 Score', String(readOut).includes('（Score 2）'));
+check('未选择时标明未作答', String(readOut).includes('用户选择：未作答'));
 
 // 真实链路里 injectScript 会把返回值 JSON 化，这里保持一致
 const typeOnly = await runScript(choiceWindow, READ_PROBLEM_SCRIPT, { typeOnly: true });
@@ -177,6 +191,8 @@ check('空格分隔的答案填进了两题', fillResult.filled.length === 2, fi
 check('第一题选了 B', fillResult.filled[0]?.text.includes('B. 8,3'), fillResult.filled[0]);
 check('第二题选了 A', fillResult.filled[1]?.text.includes('A. 静态'), fillResult.filled[1]);
 check('填完后没有遗留问题', fillResult.problems.length === 0);
+const filledReadOut = String(await runScript(choiceWindow, READ_PROBLEM_SCRIPT, {}));
+check('填完后读题能读出用户选择', filledReadOut.includes('用户选择：B — B. 8,3') && filledReadOut.includes('用户选择：A — A. 静态'), filledReadOut.slice(-800));
 
 const checked = await runScript(choiceWindow, WRITE_ANSWERS_SCRIPT, { text: 'C' });
 const checkResult = JSON.parse(typeof checked === 'string' ? checked : JSON.stringify(checked));

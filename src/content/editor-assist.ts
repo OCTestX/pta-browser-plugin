@@ -235,10 +235,27 @@ async function runCheck(token: string, text: string, language: string, fragment 
         fragment,
         ...(context ? { context } : {}),
       })) as EditorCheckResponse;
-    } catch {
-      return; // 后台没醒 / 重载中：这一轮不画，下一次改动会再来
+    } catch (error) {
+      // 后台没醒 / 重载中：这一轮不画，下一次改动会再来；把错误打到页面控制台方便排查
+      console.error('[PTA 助手] 实时语法检查请求发送失败', {
+        language,
+        fragment,
+        codeLength: text.length,
+        error: error instanceof Error ? error.stack || error.message : String(error),
+      });
+      return;
     }
     if (!response) return;
+    if (response.ok === false || response.message) {
+      console.error('[PTA 助手] 实时语法检查返回错误', {
+        language,
+        fragment,
+        codeLength: text.length,
+        ok: response.ok,
+        note: response.note,
+        message: response.message,
+      });
+    }
     post(token, {
       kind: 'diagnostics',
       text,

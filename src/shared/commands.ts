@@ -20,12 +20,19 @@ export interface SlashCommand {
  * /fuck 是「极限赶时间无人监管模式」：不问、不解释、直接提交，
  * 提交完自动切到下一题接着做，直到题目列表做完或者用户按停止。
  */
+export const CHECK_COMMAND: SlashCommand = {
+  id: 'check',
+  name: '/check',
+  summary: '批改选择题/判断题：判对错、给正确选项标绿并把解析写回页面',
+};
+
 export const SLASH_COMMANDS: SlashCommand[] = [
   { id: 'new', name: '/new', summary: '开新会话，清空当前上下文' },
   { id: 'resolve', name: '/resolve', summary: '直接答题，自动放行写入与提交' },
   { id: 'fuck', name: '/fuck', summary: '赶时间模式：直接做题直接提交，一路做完所有题' },
   { id: 'what', name: '/what', summary: '苏格拉底式讲解题面，生成可交互网页' },
   { id: 'why', name: '/why', summary: '讲解当前代码错在哪里' },
+  CHECK_COMMAND,
 ];
 
 /** 认出消息开头的斜杠指令；不是指令就返回 null */
@@ -49,11 +56,25 @@ export function commandForcesWrite(commandId: string | undefined): boolean {
   return commandId === 'resolve' || commandId === 'fuck';
 }
 
+/**
+ * 当前页面是选择题时，把 /why 的位置换成 /check（输入框指令菜单与欢迎页快捷入口共用）。
+ * 其它页面不展示 /check。
+ */
+export function commandsForPage(choicePage: boolean): SlashCommand[] {
+  const base = SLASH_COMMANDS.filter((command) => command.id !== 'check');
+  if (!choicePage) return base;
+  return base.map((command) => (command.id === 'why' ? CHECK_COMMAND : command));
+}
+
 /** 输入框里的「/xxx」按前缀筛出候选指令（空串时给全部） */
-export function filterSlashCommands(prefix: string): SlashCommand[] {
+export function filterSlashCommands(
+  prefix: string,
+  options?: { choicePage?: boolean },
+): SlashCommand[] {
   const needle = prefix.replace(/^\//, '').trim().toLowerCase();
-  if (!needle) return SLASH_COMMANDS;
-  return SLASH_COMMANDS.filter(
+  const commands = options ? commandsForPage(options.choicePage === true) : SLASH_COMMANDS;
+  if (!needle) return commands;
+  return commands.filter(
     (command) => command.id.startsWith(needle) || command.name.toLowerCase().includes(needle),
   );
 }

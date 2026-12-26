@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import {ext} from '../../shared/browser';
+import avatarUrl from '../../assets/avata.jpg?inline';
 import {
     DEFAULT_SETTINGS,
     PROVIDER_PRESETS,
@@ -30,8 +31,12 @@ const AUTHOR_NAME = 'OCTest';
 const AUTHOR_EMAIL = 'octestwx@qq.com';
 const AUTHOR_SITE_LABEL = 'me.octest.top';
 const AUTHOR_SITE_URL = 'https://me.octest.top';
-/** 头像放在 public/ 里随构建进 dist，设置页用扩展自己的地址去取（页面 CSP 不管用） */
-const AVATAR_URL = ext.runtime.getURL('avata.jpg');
+/**
+ * 头像直接以 data: URI 内联进 content script：
+ * 之前用 chrome-extension://.../avata.jpg，在部分页面/加载方式下会被拦或取不到，
+ * 内联后跟扩展资源路径、页面 CSP 都没关系。
+ */
+const AVATAR_URL = avatarUrl;
 
 /**
  * 「模拟输入测试」整块对普通用户隐藏：那是排查 PTA 禁粘贴时用的调试按钮组，
@@ -102,7 +107,7 @@ const PAGE_SWITCHES: {
     {
         key: 'hideUseless',
         label: '屏蔽无用组件',
-        hint: '隐藏题面上的 Author / Organization 信息和样例框里的 Format 按钮',
+        hint: '隐藏题面上的 Author / Organization 信息、样例框里的 Format 按钮和考试公告',
     },
     {
         key: 'copyTopic',

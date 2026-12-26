@@ -11,6 +11,8 @@ interface MessageListProps {
     onFullscreenDiff?: (diff: { left: string; right: string; leftLabel: string; rightLabel: string }) => void;
     /** 发一条指定内容（空状态里的快捷按钮用它直接发指令） */
     onSendText?: (text: string) => void;
+    /** 选择题页面：快捷入口里把 /why 换成 /check */
+    choicePage?: boolean;
 }
 
 const ROLE_LABEL: Record<ChatMessage['role'], string> = {
@@ -23,7 +25,7 @@ const ROLE_LABEL: Record<ChatMessage['role'], string> = {
 /** 离底部这么近就算「还在底部」，继续自动跟随 */
 const STICK_THRESHOLD = 40;
 
-export function MessageList({messages, onAnswer, onFullscreenDiff, onSendText}: MessageListProps) {
+export function MessageList({messages, onAnswer, onFullscreenDiff, onSendText, choicePage = false}: MessageListProps) {
     const scrollRef = useRef<HTMLDivElement>(null);
     const [atBottom, setAtBottom] = useState(true);
     // 滚动事件一秒能来几十次：状态只在「离开底部 / 回到底部」那一下变，
@@ -72,7 +74,7 @@ export function MessageList({messages, onAnswer, onFullscreenDiff, onSendText}: 
                 })}
                 {/* 空状态：把常用的几个入口摆出来，用户点一下就能开始，不用记指令 */}
                 {messages.length === 1 && messages[0].id === 'welcome' && (
-                    <WelcomeCard onSendText={onSendText}/>
+                    <WelcomeCard onSendText={onSendText} choicePage={choicePage}/>
                 )}
             </div>
 
@@ -93,15 +95,20 @@ const QUICK_ACTIONS: { command: string; label: string; hint: string }[] = [
     {command: '/what', label: '生成讲解页', hint: '苏格拉底式问答，可交互网页'},
 ];
 
-function WelcomeCard({onSendText}: { onSendText?: (text: string) => void }) {
+const CHECK_ACTION = {command: '/check', label: '批改选择题/判断题', hint: '逐题判对错、给正确选项标绿并生成解析'};
+
+function WelcomeCard({onSendText, choicePage}: { onSendText?: (text: string) => void; choicePage?: boolean }) {
     if (!onSendText) return null;
+    const actions = choicePage
+        ? QUICK_ACTIONS.map((action) => (action.command === '/why' ? CHECK_ACTION : action))
+        : QUICK_ACTIONS;
     return (
         <div className="welcome">
             <p className="welcome__text">
                 点下面的按钮直接开始，或者在输入框里用 <code>/</code> 列出全部指令。
             </p>
             <div className="welcome__actions">
-                {QUICK_ACTIONS.map((action) => (
+                {actions.map((action) => (
                     <button
                         type="button"
                         className="welcome__action"

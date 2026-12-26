@@ -175,6 +175,24 @@ export function whyToolBlockReason(toolName: string): string | null {
     + '代码没有明显错误就直接说“代码没有发现错误”，不要为了找错误去翻判题历史。';
 }
 
+/** /check 只批改选择题：读题与写回批改结果，不许改选项、提交或翻别的页面 */
+const CHECK_BLOCKED_TOOLS: Record<string, true> = {
+  js_inject: true,
+  read_judge_result: true,
+  submit_answer: true,
+  write_editor_code: true,
+  next_problem: true,
+  simulate_pta_run: true,
+  refresh_page: true,
+};
+
+/** `/check` 本轮是否应拦下某个工具；返回 null 表示放行 */
+export function checkToolBlockReason(toolName: string): string | null {
+  if (!CHECK_BLOCKED_TOOLS[toolName]) return null;
+  return '⛔ /check 只批改选择题/判断题：用 read_problem 读题面和用户选择，'
+    + '再用 grade_choice_questions 提交批改结果；不要改选项、不要提交、不要翻判题记录或刷新页面。';
+}
+
 /**
  * 赶题模式（/fuck）里不该用的工具。
  *

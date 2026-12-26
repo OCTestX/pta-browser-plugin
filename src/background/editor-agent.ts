@@ -338,10 +338,86 @@ export const EDITOR_AGENT_SOURCE = String.raw`return (() => {
     state.painted = [];
   };
 
+  const RAINBOW_HIGHLIGHT_STYLE_ID = 'pta-assist-rainbow-hl';
+  const RAINBOW_HIGHLIGHT_PREFIX = 'pta-rainbow-';
+
+  // 一个元素里某个字符位置的 Range：先按文本节点找（CM6 的宏定义行可能整行都是
+  // 一个裸文本节点 / 多字符节点，没法像单字符 span 那样直接改 style）
+  const rangeForChar = (container, index) => {
+    if (!container) return null;
+    if (container.nodeType === 3) {
+      if (index < 0 || index >= container.nodeValue.length) return null;
+      const range = document.createRange();
+      range.setStart(container, index);
+      range.setEnd(container, index + 1);
+      return range;
+    }
+    if (typeof document.createTreeWalker !== 'function') return null;
+    let remaining = index;
+    const walker = document.createTreeWalker(container, 4);
+    let node = walker.nextNode();
+    while (node) {
+      const length = (node.nodeValue || '').length;
+      if (remaining < length) {
+        const range = document.createRange();
+        range.setStart(node, remaining);
+        range.setEnd(node, remaining + 1);
+        return range;
+      }
+      remaining -= length;
+      node = walker.nextNode();
+    }
+    return null;
+  };
+
+  /**
+   * 有些括号没法直接改 span 的 style：比如 #define Abs(x) (((x)... 这种宏定义行，
+   * CM6 会把括号和后面的整段内容放在同一个裸文本节点/多字符节点里（不是单字符
+   * tok-punctuation span）。这时用 CSS Custom Highlight API 按 Range 给字符上色，
+   * 不改 DOM 结构——之前直接包 span 会被 CM6 当成外部改动立刻重画掉。
+   * 老浏览器没有 CSS.highlights 时这段自动跳过（单字符 span 那条路照常）。
+   */
+  const applyRainbowHighlights = (highlights) => {
+    const registry = typeof CSS !== 'undefined' && CSS && CSS.highlights ? CSS.highlights : null;
+    if (!registry) return;
+    for (let index = 0; index < COLORS.length; index += 1) {
+      try { registry.delete(RAINBOW_HIGHLIGHT_PREFIX + index); } catch (error) { /* 忽略 */ }
+    }
+    const existingStyle = document.getElementById(RAINBOW_HIGHLIGHT_STYLE_ID);
+    if (!highlights || highlights.length === 0) {
+      if (existingStyle) existingStyle.remove();
+      return;
+    }
+    let style = existingStyle;
+    if (!style) {
+      style = document.createElement('style');
+      style.id = RAINBOW_HIGHLIGHT_STYLE_ID;
+      document.head.appendChild(style);
+    }
+    const css = COLORS.map((color, index) => (
+      '::highlight(' + RAINBOW_HIGHLIGHT_PREFIX + index + '){color:' + color + ';}'
+    )).join('');
+    if (style.textContent !== css) style.textContent = css;
+    const grouped = COLORS.map(() => []);
+    for (const item of highlights) {
+      if (!item || !item.range) continue;
+      grouped[item.depth % COLORS.length].push(item.range);
+    }
+    for (let index = 0; index < grouped.length; index += 1) {
+      const ranges = grouped[index];
+      if (ranges.length === 0) continue;
+      try {
+        const highlight = new Highlight();
+        for (const range of ranges) highlight.add(range);
+        registry.set(RAINBOW_HIGHLIGHT_PREFIX + index, highlight);
+      } catch (error) { /* 单个 Range 失效不影响其它 */ }
+    }
+  };
+
   // 逐行定位：每行只问一次「这一行起点在文档里的下标」，再按 span 的字符数往后累加。
   // 早先是给每个括号单独调 domAtPos（布局查询）：一屏几十个括号就是几十次查询，
   // 每 500ms 一次，滚动 / 光标移动引起重渲染还各来一次——这就是「染色慢、一动就掉色」的来源。
-  const paintByLines = (view, marks, generation, painted) => {
+  const paintByLines = (view, marks, generation, painted, highlights) => {
     const content = view.contentDOM;
     if (!content || typeof view.posAtDOM !== 'function') return false;
     for (const line of content.querySelectorAll('.cm-line')) {
@@ -355,12 +431,14 @@ export const EDITOR_AGENT_SOURCE = String.raw`return (() => {
         const nodeType = child.nodeType;
         if (nodeType !== 3 && nodeType !== 1) continue;
         const text = (nodeType === 3 ? child.nodeValue : child.textContent) || '';
-        // 只有「单字符、且没有子元素」的节点才能直接上色：多字符节点上色会染到邻居
+        // 只有「单字符、且没有子元素」的节点才能直接上色：多字符节点上色会染到邻居，
+        // 这种走 CSS Highlight Range。
         const single = nodeType === 1 && text.length === 1 && child.childElementCount === 0;
         for (let index = 0; index < text.length; index += 1) {
           if (BRACKETS.indexOf(text[index]) < 0) continue;
           const depth = marks.get(at + index);
-          if (typeof depth === 'number' && single) {
+          if (typeof depth !== 'number') continue;
+          if (single) {
             const color = COLORS[depth % COLORS.length];
             // 值没变就不写：写 style 会触发下面的 MutationObserver，来回自激
             if (child.style.color !== color) child.style.color = color;
@@ -368,6 +446,9 @@ export const EDITOR_AGENT_SOURCE = String.raw`return (() => {
             if (child.style.fontWeight !== '600') child.style.fontWeight = '600';
             child.__ptaPaint = generation;
             painted.push(child);
+          } else {
+            const range = rangeForChar(child, index);
+            if (range) highlights.push({ range, depth });
           }
         }
         at += text.length;
@@ -378,7 +459,7 @@ export const EDITOR_AGENT_SOURCE = String.raw`return (() => {
   };
 
   // 退路：页面的 CM6 没有 posAtDOM 时按字符下标反查（慢，但别让功能整块失效）
-  const paintByMarks = (view, marks, generation, painted) => {
+  const paintByMarks = (view, marks, generation, painted, highlights) => {
     const doc = view.state.doc;
     const ranges = view.visibleRanges || [];
     marks.forEach((depth, at) => {
@@ -397,11 +478,15 @@ export const EDITOR_AGENT_SOURCE = String.raw`return (() => {
       if (!info || !info.node || info.node.nodeType !== 3) return;
       if ((info.node.nodeValue || '').charAt(info.offset) !== doc.sliceString(at, at + 1)) return;
       const span = info.node.parentElement;
-      if (!span || (span.textContent || '').length !== 1) return;
-      span.style.color = COLORS[depth % COLORS.length];
-      span.style.fontWeight = '600';
-      span.__ptaPaint = generation;
-      painted.push(span);
+      if (span && (span.textContent || '').length === 1) {
+        span.style.color = COLORS[depth % COLORS.length];
+        span.style.fontWeight = '600';
+        span.__ptaPaint = generation;
+        painted.push(span);
+      } else {
+        const range = rangeForChar(info.node, info.offset);
+        if (range) highlights.push({ range, depth });
+      }
     });
   };
 
@@ -411,9 +496,11 @@ export const EDITOR_AGENT_SOURCE = String.raw`return (() => {
     const generation = state.paintGeneration + 1;
     state.paintGeneration = generation;
     const painted = [];
-    if (!paintByLines(view, state.marks, generation, painted)) {
-      paintByMarks(view, state.marks, generation, painted);
+    const highlights = [];
+    if (!paintByLines(view, state.marks, generation, painted, highlights)) {
+      paintByMarks(view, state.marks, generation, painted, highlights);
     }
+    applyRainbowHighlights(highlights);
     for (const span of state.painted) {
       if (span && span.__ptaPaint !== generation) clearSpan(span);
     }
@@ -1830,6 +1917,13 @@ export const EDITOR_AGENT_SOURCE = String.raw`return (() => {
     window.removeEventListener('keydown', onKeyDown, true);
     const ligatureStyle = document.getElementById(LIGATURE_STYLE_ID);
     if (ligatureStyle) ligatureStyle.remove();
+    const rainbowStyle = document.getElementById(RAINBOW_HIGHLIGHT_STYLE_ID);
+    if (rainbowStyle) rainbowStyle.remove();
+    try {
+      if (typeof CSS !== 'undefined' && CSS && CSS.highlights) {
+        for (let index = 0; index < COLORS.length; index += 1) CSS.highlights.delete(RAINBOW_HIGHLIGHT_PREFIX + index);
+      }
+    } catch (error) { /* 清理失败不影响页面 */ }
     if (state.layoutFrame) cancelAnimationFrame(state.layoutFrame);
     if (state.resizeObserver) {
       try { state.resizeObserver.disconnect(); } catch (error) { /* 已经断了 */ }
